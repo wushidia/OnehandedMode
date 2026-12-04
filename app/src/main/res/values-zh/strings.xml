@@ -42,7 +42,7 @@
     <string name="status_system_unsupported">系统单手模式：不支持</string>
     <string name="status_xposed_active">Xposed：已激活</string>
     <string name="status_xposed_inactive">Xposed：未激活</string>
-    <string name="status_activate_hint">请在 LSPosed 中启用模块，勾选系统框架与 SystemUI 后重启。使用桌面任务栏的 AOSP 系统还需勾选桌面。</string>
+    <string name="status_activate_hint">请在 LSPosed 中启用模块，勾选系统框架与 SystemUI。小米系统使用悬浮球时还需勾选悬浮球，使用桌面任务栏的 AOSP 系统还需勾选桌面。安装并设置好作用域后请重启手机。</string>
     <string name="help_enter">呼出单手模式</string>
     <string name="help_enter_body">使用手势导航，在解锁后的竖屏界面，从底部小白条区域向下滑动即可进入。小米设备隐藏小白条后，仍可从屏幕底部的手势区域向下滑动呼出。\n\n左半侧下拉时贴左下角，右半侧下拉时贴右下角。</string>
     <string name="help_exit">退出单手模式</string>

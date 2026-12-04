@@ -42,7 +42,7 @@
     <string name="status_system_unsupported">System one-handed mode: unsupported</string>
     <string name="status_xposed_active">Xposed: active</string>
     <string name="status_xposed_inactive">Xposed: inactive</string>
-    <string name="status_activate_hint">Enable the module in LSPosed, select System Framework and SystemUI, then restart your device. AOSP systems using a launcher taskbar also need the launcher selected.</string>
+    <string name="status_activate_hint">Enable the module in LSPosed and select System Framework and SystemUI. On Xiaomi devices using Quick Ball, also select Quick Ball. On AOSP systems using a launcher taskbar, also select the launcher. Restart your device after installing the module and setting its scope.</string>
     <string name="help_enter">Enter one-handed mode</string>
     <string name="help_enter_body">With gesture navigation enabled, swipe down from the bottom gesture bar while your device is unlocked and in portrait orientation. On Xiaomi devices, you can also swipe down from the bottom gesture area when the gesture bar is hidden.\n\nSwipe down on the left half to anchor the screen at the bottom left, or on the right half to anchor it at the bottom right.</string>
     <string name="help_exit">Exit one-handed mode</string>

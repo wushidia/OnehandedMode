@@ -63,6 +63,10 @@ class OneHandedModule : XposedModule() {
     }
 
     override fun onPackageReady(param: PackageReadyParam) {
+        if (param.isFirstPackage && param.packageName == "com.miui.touchassistant") {
+            XiaomiQuickBall(this, param.classLoader).install(param.applicationInfo.sourceDir)
+            return
+        }
         if (param.isFirstPackage && param.packageName in taskbarPackages &&
             Application.getProcessName() == param.packageName) {
             AospTaskbarNavigation(this, param.classLoader).install()
