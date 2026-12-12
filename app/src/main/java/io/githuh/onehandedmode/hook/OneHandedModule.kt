@@ -5,6 +5,7 @@ import android.animation.Animator
 import android.app.Application
 import android.content.ContentResolver
 import android.content.Context
+import android.os.Bundle
 import android.os.Handler
 import android.os.Process
 import android.provider.Settings
@@ -51,6 +52,10 @@ class OneHandedModule : XposedModule() {
             thread(name = "OneHanded-adapters") {
                 Process.setThreadPriority(Process.THREAD_PRIORITY_BACKGROUND)
                 runCatching {
+                    if (android.os.Build.MANUFACTURER.equals("Xiaomi", ignoreCase = true)) {
+                        installXiaomiTopSwipe(context, param.classLoader)
+                        installXiaomiSplitFinish(context, param.classLoader)
+                    }
                     if (OplusFreeformCoexist.isSystemServerAvailable(param.classLoader)) {
                         OplusFreeformCoexist(this, param.classLoader).installSystemServer(context)
                     }
@@ -62,7 +67,59 @@ class OneHandedModule : XposedModule() {
         }
     }
 
+    private fun installXiaomiSplitFinish(context: Context, loader: ClassLoader) {
+        val owner = runCatching { Class.forName("com.android.server.wm.MiuiSoScManagerImpl", false, loader) }
+            .getOrNull() ?: return
+        val container = Class.forName("com.android.server.wm.WindowContainer", false, loader)
+        val finish = owner.getDeclaredMethod("buildFinishTransaction", SurfaceControl.Transaction::class.java, container)
+        val isSplitRoot = owner.getDeclaredMethod("isSoScRootTask", container)
+        val leash = container.getDeclaredMethod("getSurfaceControl").apply { isAccessible = true }
+        val radius = SurfaceControl.Transaction::class.java.getDeclaredMethod(
+            "setCornerRadius", SurfaceControl::class.java, Float::class.javaPrimitiveType,
+        )
+        deoptimize(finish)
+        hook(finish).intercept { chain ->
+            val result = chain.proceed()
+            val target = chain.getArg(1)
+            if (isSplitRoot.invoke(chain.thisObject, target) == true &&
+                Settings.Global.getInt(context.contentResolver, "handy_mode", 0) != 0) {
+                radius.invoke(chain.getArg(0), leash.invoke(target), 0f)
+            }
+            result
+        }
+    }
+
+    private fun installXiaomiTopSwipe(context: Context, loader: ClassLoader) {
+        val listener = Class.forName("com.android.server.wm.SystemGesturesPointerEventListener", false, loader)
+        val receive = listener.getDeclaredMethod("onPointerEvent", MotionEvent::class.java)
+        val space = OplusHandySpace(context, getRemotePreferences(HandySettings.GROUP))
+        val topInset = context.resources.getDimensionPixelSize(
+            context.resources.getIdentifier("status_bar_height", "dimen", "android"),
+        )
+        var fromViewportTop = false
+        deoptimize(receive)
+        hook(receive).intercept { chain ->
+            val event = chain.getArg(0) as MotionEvent
+            if (!space.active) return@intercept chain.proceed()
+            val logical = MotionEvent.obtain(event)
+            try {
+                space.mapGlobalInput(logical)
+                if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                    fromViewportTop = logical.y in 0f..topInset.toFloat() &&
+                        logical.x in 0f..context.resources.displayMetrics.widthPixels.toFloat()
+                }
+                if (fromViewportTop) chain.proceed(arrayOf(logical)) else chain.proceed()
+            } finally {
+                logical.recycle()
+            }
+        }
+    }
+
     override fun onPackageReady(param: PackageReadyParam) {
+        if (param.isFirstPackage && param.packageName == "com.oplus.pscanvas") {
+            OplusFreeformCoexist(this, param.classLoader).installCanvasInput()
+            return
+        }
         if (param.isFirstPackage && param.packageName == "com.miui.touchassistant") {
             XiaomiQuickBall(this, param.classLoader).install(param.applicationInfo.sourceDir)
             return
@@ -279,6 +336,21 @@ class OneHandedModule : XposedModule() {
                 freeformCoexistEnabled = true
             }.onFailure { error ->
                 log(Log.ERROR, "OneHandedMode", "Skipping OnePlus SystemUI adapter", error)
+            }
+            val observer = Class.forName(controller.javaClass.name + "\$SplitScreenStateObserver", false, loader)
+            val changed = observer.getDeclaredMethod("onStateChanged", String::class.java, Bundle::class.java)
+            val handler = controller.read("mMainHandler") as Handler
+            val preferences = getRemotePreferences(HandySettings.GROUP)
+            hook(changed).intercept { chain ->
+                val split = chain.getArg(1) as Bundle?
+                if (chain.getArg(0) == "splitScreenModeChange" && split != null &&
+                    preferences.getBoolean(HandySettings.KEEP_NAVIGATION_GESTURES, false)) {
+                    // Keep the task listener's split state on the shell thread without
+                    // running the vendor callback's unconditional one-handed exit.
+                    val active = split.getBoolean("isInSplitScreenMode")
+                    handler.post { controller.write("mIsInSplitScreenMode", active) }
+                    null
+                } else chain.proceed()
             }
         }
     }

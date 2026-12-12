@@ -116,6 +116,28 @@ internal class OplusFreeformCoexist(
         module.log(Log.INFO, "OneHandedMode", "OnePlus small-window menu coexistence adapter installed")
     }
 
+    fun installCanvasInput() {
+        val canvas = Class.forName("com.oplus.pscanvas.canvasmode.canvas.ContainerActivity", false, loader)
+        val receiver = Class.forName(canvas.name + "\$e", false, loader)
+        val dispatch = receiver.getDeclaredMethod("a", MotionEvent::class.java)
+        var canvasSpace: OplusHandySpace? = null
+        module.hook(canvas.getDeclaredMethod("onCreate", android.os.Bundle::class.java)).intercept { chain ->
+            if (canvasSpace == null) {
+                val context = (chain.thisObject as Context).applicationContext
+                canvasSpace = OplusHandySpace(context, module.getRemotePreferences(HandySettings.GROUP))
+            }
+            chain.proceed()
+        }
+        module.deoptimize(dispatch)
+        module.hook(dispatch).intercept { chain ->
+            // Canvas gives this listener its own event copy. Its hit test and
+            // resize detector both expect coordinates in the full-size canvas.
+            val space = canvasSpace!!
+            if (space.active) space.mapGlobalInput(chain.getArg(0) as MotionEvent)
+            chain.proceed()
+        }
+    }
+
     fun installSidebar() {
         val settings = Class.forName("com.coloros.common.settingsvalue.CommonSettingsValueProxy", false, loader)
         val getSingleHandMode = settings.getDeclaredMethod("getSingleHandModeState", Context::class.java)

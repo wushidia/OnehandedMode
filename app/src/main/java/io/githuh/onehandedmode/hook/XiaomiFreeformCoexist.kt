@@ -3,10 +3,13 @@ package io.githuh.onehandedmode.hook
 import android.annotation.SuppressLint
 import android.content.ContentResolver
 import android.graphics.Bitmap
+import android.graphics.Matrix
+import android.graphics.Rect
 import android.provider.Settings
 import android.util.Log
 import android.view.InputEvent
 import android.view.MotionEvent
+import android.view.View
 import dalvik.system.BaseDexClassLoader
 import dalvik.system.DexFile
 import io.github.libxposed.api.XposedModule
@@ -84,7 +87,7 @@ internal class XiaomiFreeformCoexist(
                 runtime().isOneHandedActive()) {
                 // Preserve the input sequence number: the original receiver finishes and recycles
                 // this private event after its handlers consume the transformed coordinates.
-                runtime().mapFreeformInput(event)
+                event.transform(runtime().displayToTaskMatrix())
                 logicalInputDispatch.set(true)
                 try {
                     chain.proceed()
@@ -111,6 +114,13 @@ internal class XiaomiFreeformCoexist(
 
         // Older multitasking shells have no linkage animation subsystem. A changed optional
         // animation API must not disable the already validated common settings/input adapter.
+        if (abi == XiaomiShellAbi.MULTITASKING) {
+            val owner = runCatching { platformType("com.android.wm.shell.sosc.SoScUtilsImpl") }.getOrNull()
+            if (owner != null) {
+                installSplitCorners(owner)
+                installDividerResize()
+            }
+        }
         val linkageInstalled = hasLinkageAnimation && runCatching {
             installSidebarAnimation()
         }.onFailure { error ->
@@ -121,6 +131,83 @@ internal class XiaomiFreeformCoexist(
             "OneHandedMode",
             "Xiaomi freeform coexistence adapter installed, shell=$abi, linkageAnimation=$linkageInstalled",
         )
+    }
+
+    @SuppressLint("BlockedPrivateApi") // Runs in SystemUI under LSPosed, like the other shell input hooks.
+    private fun installDividerResize() {
+        val policy = platformType("com.android.wm.shell.sosc.SoScResizingEffectPolicy")
+        val normalRatio = policy.getDeclaredMethod("getNormalScaledRatio", Boolean::class.javaPrimitiveType, Rect::class.java)
+        val edgeRatio = policy.getDeclaredMethod("getMinimizedMinScaledRatio")
+        val position = policy.getDeclaredMethod("applyDividerPosition", Int::class.javaPrimitiveType)
+        val divider = platformType("com.android.wm.shell.sosc.common.split.DividerView")
+        val touch = divider.getDeclaredMethod("onTouch", View::class.java, MotionEvent::class.java)
+        val applyTransform = MotionEvent::class.java.getDeclaredMethod("applyTransform", Matrix::class.java)
+        // Past the outer snap targets, Xiaomi interpolates the smaller stage
+        // from the normal drag scale toward a separate minimum scale.
+        module.deoptimize(position)
+        for (ratio in listOf(normalRatio, edgeRatio)) {
+            module.hook(ratio).intercept { chain ->
+                if (runtime().isOneHandedActive()) 1f else chain.proceed()
+            }
+        }
+        module.hook(touch).intercept { chain ->
+            if (!runtime().isOneHandedActive()) return@intercept chain.proceed()
+            // DividerView computes movement and fling velocity from raw display coordinates.
+            val event = MotionEvent.obtain(chain.getArg(1) as MotionEvent)
+            try {
+                val x = event.x
+                val y = event.y
+                applyTransform.invoke(event, runtime().displayToTaskMatrix())
+                event.setLocation(x, y)
+                chain.proceed(arrayOf(chain.getArg(0), event))
+            } finally {
+                event.recycle()
+            }
+        }
+    }
+
+    private fun installSplitCorners(owner: Class<*>) {
+        val utils = owner.getDeclaredMethod("getInstance").invoke(null)
+        val active = owner.getDeclaredMethod("isSoScActive")
+        val reset = owner.getDeclaredMethod("resetSoScRadius")
+        val coordinator = platformType("com.android.wm.shell.sosc.SoScStageCoordinator")
+        val first = coordinator.getDeclaredMethod("getLeftOrTopRootTaskLeash")
+        val second = coordinator.getDeclaredMethod("getRightOrBottomRootTaskLeash")
+        val radius = android.view.SurfaceControl.Transaction::class.java.getDeclaredMethod(
+            "setCornerRadius", android.view.SurfaceControl::class.java, Float::class.javaPrimitiveType,
+        )
+        fun inherit(transaction: android.view.SurfaceControl.Transaction) {
+            val stages = utils!!.read("mStageCoordinator")
+            first.invoke(stages)?.let { radius.invoke(transaction, it, 0f) }
+            second.invoke(stages)?.let { radius.invoke(transaction, it, 0f) }
+        }
+        fun inheritNow() {
+            android.view.SurfaceControl.Transaction().use { tx ->
+                inherit(tx)
+                tx.apply()
+            }
+        }
+        runtime().splitViewportChanged = { entered ->
+            if (active.invoke(utils) == true) {
+                if (entered) inheritNow() else reset.invoke(utils)
+            }
+        }
+        for (method in listOf(reset, owner.getDeclaredMethod("updateSoScRadius"))) {
+            module.deoptimize(method)
+            module.hook(method).intercept { chain ->
+                if (runtime().isOneHandedActive() && active.invoke(utils) == true) {
+                    inheritNow()
+                    null
+                } else chain.proceed()
+            }
+        }
+        val bounds = coordinator.declaredMethods.single { it.name == "updateSurfaceBounds" }
+        module.deoptimize(bounds)
+        module.hook(bounds).intercept { chain ->
+            val result = chain.proceed()
+            if (runtime().isOneHandedActive()) inherit(chain.getArg(1) as android.view.SurfaceControl.Transaction)
+            result
+        }
     }
 
     @Suppress("DEPRECATION")

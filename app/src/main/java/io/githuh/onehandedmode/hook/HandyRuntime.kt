@@ -242,17 +242,16 @@ internal class HandyRuntime(
 
     fun isOneHandedActive(): Boolean = state == 2
 
-    fun mapFreeformInput(event: MotionEvent) {
+    fun displayToTaskMatrix(): Matrix {
         val visualScale = 1f - lastSurroundOffset / screen.height
         val x = screen.width * (1f - visualScale) * anchor
-        val inverse = Matrix().apply {
+        return Matrix().apply {
             setValues(floatArrayOf(
                 1f / visualScale, 0f, -x / visualScale,
                 0f, 1f / visualScale, -lastSurroundOffset / visualScale,
                 0f, 0f, 1f,
             ))
         }
-        event.transform(inverse)
     }
 
     fun freeformPointToDisplay(x: Float, y: Float): PointF {
@@ -282,6 +281,8 @@ internal class HandyRuntime(
         }
     }
 
+    var splitViewportChanged: ((Boolean) -> Unit)? = null
+
     fun onStateChanged(newState: Int) {
         when (newState) {
             1 -> {
@@ -293,6 +294,7 @@ internal class HandyRuntime(
             }
             2 -> {
                 overlay.onEntryFinished()
+                splitViewportChanged?.invoke(true)
                 if (exitPending) {
                     exitPending = false
                     handler.post { requestExit() }
@@ -309,6 +311,7 @@ internal class HandyRuntime(
                 background.hide()
                 overlay.hide()
                 navigation.reset()
+                splitViewportChanged?.invoke(false)
                 publishMode(0)
                 if (resizePending) {
                     resizePending = false
