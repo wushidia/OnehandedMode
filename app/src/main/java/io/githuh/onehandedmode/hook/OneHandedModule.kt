@@ -239,6 +239,7 @@ class OneHandedModule : XposedModule() {
         val animatorType = type("OneHandedAnimationController\$OneHandedTransitionAnimator")
         val leashField = animatorType.getDeclaredField("mLeash").apply { isAccessible = true }
         val currentSurface = ThreadLocal<AnimationSurface>()
+        val springFrame = ThreadLocal<Boolean>()
         for ((callback, parameter) in listOf(
             "onAnimationUpdate" to ValueAnimator::class.java,
             "onAnimationStart" to Animator::class.java,
@@ -259,19 +260,56 @@ class OneHandedModule : XposedModule() {
                 }
             }
         }
+        // Flyme 12.7+ replaces the ValueAnimator path with a spring animator that has no
+        // per-window leash field. Every animation frame walks the organizer's display area
+        // token map and calls Transaction.setPosition for each leash; flagging the frame lets
+        // the interceptor below rewrite those calls into runtime.transform().
+        runCatching {
+            val springAnimatorType = type("OneHandedSpringAnimationController\$OneHandedTransitionSpringAnimator")
+            val dynamicAnimation = Class.forName(
+                "com.android.internal.dynamicanimation.animation.DynamicAnimation", false, loader,
+            )
+            val booleanType = Boolean::class.javaPrimitiveType!!
+            for ((callback, parameters) in listOf(
+                "start" to emptyArray<Class<*>>(),
+                "onAnimationUpdate" to arrayOf(dynamicAnimation, floatType, floatType),
+                "onAnimationEnd" to arrayOf(dynamicAnimation, booleanType, floatType, floatType),
+            )) {
+                val method = springAnimatorType.getDeclaredMethod(callback, *parameters)
+                deoptimize(method)
+                hook(method).intercept { chain ->
+                    springFrame.set(true)
+                    try {
+                        chain.proceed()
+                    } finally {
+                        springFrame.remove()
+                    }
+                }
+            }
+            log(Log.INFO, "OneHandedMode", "Spring animation hooks installed")
+        }.onFailure { error ->
+            log(Log.ERROR, "OneHandedMode", "Skipping spring animation adapter", error)
+        }
         // Surface helpers and anonymous applySurfaceControlTransaction are also inlined by R8.
         // Amend the original transaction inside the original frame, before it is submitted.
         intercept(SurfaceControl.Transaction::class.java, "setPosition",
             SurfaceControl::class.java, floatType, floatType) { chain ->
             val surface = currentSurface.get()
-            if (surface == null || surface.leash !== chain.getArg(0)) {
-                chain.proceed()
-            } else {
+            val leash = chain.getArg(0) as SurfaceControl
+            val offsetBias = when {
+                surface != null && surface.leash === leash -> surface.offsetBias
+                // Spring frames pass the exact animated offset; no rounding bias to remove.
+                springFrame.get() == true && runtime.isSurroundLeash(leash) -> 0f
+                else -> null
+            }
+            if (offsetBias != null) {
                 val position = runtime.transform(
-                    chain.thisObject as SurfaceControl.Transaction, surface.leash,
-                    (chain.getArg(2) as Float) - surface.offsetBias,
+                    chain.thisObject as SurfaceControl.Transaction, leash,
+                    (chain.getArg(2) as Float) - offsetBias,
                 )
-                chain.proceed(arrayOf(surface.leash, position.x, position.y))
+                chain.proceed(arrayOf(leash, position.x, position.y))
+            } else {
+                chain.proceed()
             }
         }
         intercept(type("OneHandedDisplayAreaOrganizer"), "resetWindowsOffset") { chain ->

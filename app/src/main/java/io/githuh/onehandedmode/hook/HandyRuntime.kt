@@ -242,6 +242,9 @@ internal class HandyRuntime(
 
     fun isOneHandedActive(): Boolean = state == 2
 
+    fun isSurroundLeash(leash: SurfaceControl): Boolean =
+        (organizer.read("mDisplayAreaTokenMap") as Map<*, *>).containsValue(leash)
+
     fun displayToTaskMatrix(): Matrix {
         val visualScale = 1f - lastSurroundOffset / screen.height
         val x = screen.width * (1f - visualScale) * anchor
